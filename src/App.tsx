@@ -12,7 +12,6 @@ import {
   getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -77,7 +76,6 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [offerRedirectSignIn, setOfferRedirectSignIn] = useState(false);
 
   const [roomsLoaded, setRoomsLoaded] = useState(false);
   const [rooms, setRooms] = useState<Room[]>([]);
@@ -345,44 +343,13 @@ export default function App() {
       }
     })();
 
-    const isMobileOrSafari = (() => {
-      const ua = navigator.userAgent || '';
-      const isMobile = /iPhone|iPad|iPod|Android|Mobile/i.test(ua);
-      const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|EdgiOS/i.test(ua);
-      return isMobile || isSafari;
-    })();
-
-    // On real mobile browsers and Safari (outside an embedded preview frame), use same-tab
-    // redirect sign-in directly so no new tab or popup window opens.
-    if (!isInIframe && isMobileOrSafari) {
-      const redirectPromise = signInWithRedirect(
-        auth,
-        googleProvider,
-        browserPopupRedirectResolver
-      );
-      setSigningIn(true);
-      setAuthError(null);
-      setOfferRedirectSignIn(false);
-      try {
-        await redirectPromise;
-      } catch (error) {
-        const code = (error as { code?: string })?.code || '';
-        setAuthError(
-          code === 'auth/unauthorized-domain'
-            ? `Add "${window.location.hostname}" under Firebase Console → Authentication → Settings → Authorized domains to sign in here.`
-            : `Could not start Google sign-in${code ? ` (${code})` : ''}. Please try again.`
-        );
-        setSigningIn(false);
-      }
-      return;
-    }
-
-    // Invoke signInWithPopup immediately inside the click gesture before any state updates
-    // so browsers keep the trusted user-activation token (and because Google blocks in-iframe login).
+    // Invoke signInWithPopup immediately inside the click gesture before any state updates.
+    // On cross-origin hosts like GitHub Pages (different origin from *.firebaseapp.com),
+    // signInWithPopup works across modern Safari/Chrome/Firefox/Brave via window.opener,
+    // whereas signInWithRedirect silently loses state due to third-party storage partitioning.
     const popupPromise = signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
     setSigningIn(true);
     setAuthError(null);
-    setOfferRedirectSignIn(false);
 
     try {
       await popupPromise;
@@ -404,56 +371,26 @@ export default function App() {
         code === 'auth/operation-not-supported-in-this-environment'
       ) {
         if (!isInIframe) {
-          // Automatically fall back to redirect sign-in on top-level windows (Safari, iOS, etc.)
-          try {
-            await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
-            return;
-          } catch (redirectError) {
-            const rCode = (redirectError as { code?: string })?.code || '';
-            setOfferRedirectSignIn(true);
-            setAuthError(
-              rCode === 'auth/unauthorized-domain'
-                ? `Add "${window.location.hostname}" to Firebase Authorized domains first.`
-                : `Sign-in was blocked by your browser${rCode ? ` (${rCode})` : ''}. Try opening in Chrome or using redirect sign-in below.`
-            );
-            return;
-          }
+          setAuthError(
+            'Your browser blocked the Google sign-in window. Tap "Allow" when prompted (or disable Block Pop-ups for this site in browser Settings) and tap Continue with Google again.'
+          );
+        } else {
+          setAuthError(
+            'Your browser blocked the sign-in window inside this preview frame. Open the app directly in its own tab to sign in.'
+          );
         }
-        setAuthError(
-          'Your browser blocked the sign-in window inside this preview frame. Open the app in its own tab to sign in seamlessly.'
-        );
         return;
       }
       if (code === 'auth/network-request-failed') {
         setAuthError('Network error during sign-in. Check your connection or content blockers and try again.');
         return;
       }
-      if (!isInIframe) {
-        setOfferRedirectSignIn(true);
-      }
       setAuthError(
         code
-          ? `Could not sign in with Google (${code}). Try again or use redirect sign-in.`
-          : 'Could not complete Google sign-in. Try again or use redirect sign-in.'
+          ? `Could not sign in with Google (${code}). Please try again.`
+          : 'Could not complete Google sign-in. Please allow pop-ups for this site and try again.'
       );
     } finally {
-      setSigningIn(false);
-    }
-  };
-
-  const handleRedirectSignIn = async () => {
-    const redirectPromise = signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
-    setSigningIn(true);
-    setAuthError(null);
-    try {
-      await redirectPromise;
-    } catch (error) {
-      const code = (error as { code?: string })?.code || '';
-      setAuthError(
-        code === 'auth/unauthorized-domain'
-          ? `Add "${window.location.hostname}" to Firebase Authorized domains first.`
-          : `Redirect sign-in failed${code ? ` (${code})` : ''}.`
-      );
       setSigningIn(false);
     }
   };
@@ -567,7 +504,6 @@ export default function App() {
     return (
       <LandingView
         onSignIn={handleSignIn}
-        onRedirectSignIn={offerRedirectSignIn ? handleRedirectSignIn : undefined}
         signingIn={signingIn}
         authError={authError}
         inviteRoomHint={inviteRoomHint}
