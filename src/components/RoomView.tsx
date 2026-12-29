@@ -165,7 +165,7 @@ export function RoomView({
               Invite your partner by email
             </h3>
             <p className="text-sm text-[#5C5C66] mt-0.5">
-              They will see the invitation as soon as they sign in with that Google email.
+              Enter their exact Gmail address and click <strong>Send invite</strong> first — the link alone does not add them to this room.
             </p>
           </div>
           <button

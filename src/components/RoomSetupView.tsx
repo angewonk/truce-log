@@ -7,6 +7,7 @@ interface RoomSetupViewProps {
   userName: string;
   userEmail: string;
   incomingInvites: Invite[];
+  inviteRoomHint?: string | null;
   onCreateRoom: (name: string, motto: string, nickname: string) => Promise<void>;
   onAcceptInvite: (invite: Invite) => Promise<void>;
   onDeclineInvite: (inviteId: string) => Promise<void>;
@@ -17,6 +18,7 @@ export function RoomSetupView({
   userName,
   userEmail,
   incomingInvites,
+  inviteRoomHint,
   onCreateRoom,
   onAcceptInvite,
   onDeclineInvite,
@@ -65,6 +67,21 @@ export function RoomSetupView({
             Signed in with {userEmail}. Join an invitation below or start a brand-new shared calendar.
           </p>
         </div>
+
+        {inviteRoomHint && incomingInvites.length === 0 && (
+          <section className="bg-[#FFF1F2] border border-[#FECDD3] rounded-3xl p-5 space-y-1.5">
+            <p className="text-sm font-semibold text-[#9F1239]">
+              Waiting for an email invitation
+            </p>
+            <p className="text-xs text-[#9F1239]/90 leading-relaxed">
+              You opened a shared room link, but no invite has been sent to{' '}
+              <span className="font-semibold">{userEmail}</span> yet. Ask the room owner to type
+              this exact email in their <strong>Room</strong> tab and click{' '}
+              <strong>Send invite</strong> — the <strong>Accept &amp; join</strong> button will
+              appear here live without needing to create a separate room.
+            </p>
+          </section>
+        )}
 
         {incomingInvites.length > 0 && (
           <section className="bg-[#FFFBEB] border border-[#FDE68A] rounded-3xl p-5 space-y-3">

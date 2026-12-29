@@ -345,8 +345,40 @@ export default function App() {
       }
     })();
 
+    const isMobileOrSafari = (() => {
+      const ua = navigator.userAgent || '';
+      const isMobile = /iPhone|iPad|iPod|Android|Mobile/i.test(ua);
+      const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|EdgiOS/i.test(ua);
+      return isMobile || isSafari;
+    })();
+
+    // On real mobile browsers and Safari (outside an embedded preview frame), use same-tab
+    // redirect sign-in directly so no new tab or popup window opens.
+    if (!isInIframe && isMobileOrSafari) {
+      const redirectPromise = signInWithRedirect(
+        auth,
+        googleProvider,
+        browserPopupRedirectResolver
+      );
+      setSigningIn(true);
+      setAuthError(null);
+      setOfferRedirectSignIn(false);
+      try {
+        await redirectPromise;
+      } catch (error) {
+        const code = (error as { code?: string })?.code || '';
+        setAuthError(
+          code === 'auth/unauthorized-domain'
+            ? `Add "${window.location.hostname}" under Firebase Console → Authentication → Settings → Authorized domains to sign in here.`
+            : `Could not start Google sign-in${code ? ` (${code})` : ''}. Please try again.`
+        );
+        setSigningIn(false);
+      }
+      return;
+    }
+
     // Invoke signInWithPopup immediately inside the click gesture before any state updates
-    // so Safari / Firefox / mobile browsers keep the trusted user-activation token.
+    // so browsers keep the trusted user-activation token (and because Google blocks in-iframe login).
     const popupPromise = signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
     setSigningIn(true);
     setAuthError(null);
@@ -560,6 +592,7 @@ export default function App() {
         userName={user.displayName || user.email?.split('@')[0] || 'there'}
         userEmail={user.email || ''}
         incomingInvites={incomingInvites}
+        inviteRoomHint={inviteRoomHint}
         onCreateRoom={handleCreateRoom}
         onAcceptInvite={handleAcceptInvite}
         onDeclineInvite={handleDeclineInvite}
@@ -642,18 +675,34 @@ export default function App() {
         </div>
 
         {incomingInvites.length > 0 && activeTab !== 'room' && (
-          <div className="mb-5 p-3.5 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] flex items-center justify-between gap-3 text-xs sm:text-sm">
-            <span className="text-[#92400E]">
-              You have {incomingInvites.length} pending room invitation
-              {incomingInvites.length === 1 ? '' : 's'}.
-            </span>
-            <button
-              type="button"
-              onClick={() => setActiveTab('room')}
-              className="font-semibold text-[#92400E] underline underline-offset-2 whitespace-nowrap cursor-pointer"
-            >
-              View invite
-            </button>
+          <div className="mb-5 p-4 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm">
+            <div className="min-w-0">
+              <p className="font-semibold text-[#92400E] truncate">
+                {incomingInvites[0].inviterName} invited you to {incomingInvites[0].roomName}
+              </p>
+              {incomingInvites.length > 1 && (
+                <p className="text-xs text-[#B45309] mt-0.5">
+                  +{incomingInvites.length - 1} more pending invitation
+                  {incomingInvites.length - 1 === 1 ? '' : 's'} in Room tab
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleDeclineInvite(incomingInvites[0].id)}
+                className="min-h-[38px] px-3 rounded-xl border border-[#FCD34D] bg-white text-xs font-medium text-[#92400E] hover:bg-[#FEF3C7] whitespace-nowrap cursor-pointer"
+              >
+                Decline
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAcceptInvite(incomingInvites[0])}
+                className="min-h-[38px] px-4 rounded-xl bg-[#16161A] text-white text-xs font-semibold hover:bg-[#2A2A32] whitespace-nowrap cursor-pointer"
+              >
+                Accept &amp; join
+              </button>
+            </div>
           </div>
         )}
 
