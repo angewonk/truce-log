@@ -7,7 +7,15 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  browserPopupRedirectResolver,
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   BarChart3,
   CalendarDays,
@@ -69,6 +77,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [offerRedirectSignIn, setOfferRedirectSignIn] = useState(false);
 
   const [roomsLoaded, setRoomsLoaded] = useState(false);
   const [rooms, setRooms] = useState<Room[]>([]);
@@ -113,8 +122,20 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  // Auth listener
+  // Auth listener + redirect sign-in completion check
   useEffect(() => {
+    getRedirectResult(auth, browserPopupRedirectResolver).catch(
+      (error: { code?: string; message?: string }) => {
+      const code = error?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `This domain (${window.location.hostname}) is not authorized in Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else if (code && code !== 'auth/popup-closed-by-user') {
+        setAuthError(`Sign-in could not finish (${code}). Please try again.`);
+      }
+    });
+
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
@@ -316,16 +337,91 @@ export default function App() {
   );
 
   const handleSignIn = async () => {
+    const isInIframe = (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+
+    // Invoke signInWithPopup immediately inside the click gesture before any state updates
+    // so Safari / Firefox / mobile browsers keep the trusted user-activation token.
+    const popupPromise = signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+    setSigningIn(true);
+    setAuthError(null);
+    setOfferRedirectSignIn(false);
+
+    try {
+      await popupPromise;
+    } catch (error) {
+      const errObj = error as { code?: string; message?: string };
+      const code = errObj?.code || '';
+
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Add "${window.location.hostname}" under Firebase Console → Authentication → Settings → Authorized domains to sign in here.`
+        );
+        return;
+      }
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        if (!isInIframe) {
+          // Automatically fall back to redirect sign-in on top-level windows (Safari, iOS, etc.)
+          try {
+            await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
+            return;
+          } catch (redirectError) {
+            const rCode = (redirectError as { code?: string })?.code || '';
+            setOfferRedirectSignIn(true);
+            setAuthError(
+              rCode === 'auth/unauthorized-domain'
+                ? `Add "${window.location.hostname}" to Firebase Authorized domains first.`
+                : `Sign-in was blocked by your browser${rCode ? ` (${rCode})` : ''}. Try opening in Chrome or using redirect sign-in below.`
+            );
+            return;
+          }
+        }
+        setAuthError(
+          'Your browser blocked the sign-in window inside this preview frame. Open the app in its own tab to sign in seamlessly.'
+        );
+        return;
+      }
+      if (code === 'auth/network-request-failed') {
+        setAuthError('Network error during sign-in. Check your connection or content blockers and try again.');
+        return;
+      }
+      if (!isInIframe) {
+        setOfferRedirectSignIn(true);
+      }
+      setAuthError(
+        code
+          ? `Could not sign in with Google (${code}). Try again or use redirect sign-in.`
+          : 'Could not complete Google sign-in. Try again or use redirect sign-in.'
+      );
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleRedirectSignIn = async () => {
+    const redirectPromise = signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
     setSigningIn(true);
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await redirectPromise;
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Sign-in was canceled.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError('Could not complete Google sign-in. Please allow popups and try again.');
-      }
-    } finally {
+      const code = (error as { code?: string })?.code || '';
+      setAuthError(
+        code === 'auth/unauthorized-domain'
+          ? `Add "${window.location.hostname}" to Firebase Authorized domains first.`
+          : `Redirect sign-in failed${code ? ` (${code})` : ''}.`
+      );
       setSigningIn(false);
     }
   };
@@ -439,6 +535,7 @@ export default function App() {
     return (
       <LandingView
         onSignIn={handleSignIn}
+        onRedirectSignIn={offerRedirectSignIn ? handleRedirectSignIn : undefined}
         signingIn={signingIn}
         authError={authError}
         inviteRoomHint={inviteRoomHint}

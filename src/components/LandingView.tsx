@@ -4,6 +4,7 @@ import { HERO_ILLUSTRATION } from '../lib/constants';
 
 interface LandingViewProps {
   onSignIn: () => Promise<void>;
+  onRedirectSignIn?: () => Promise<void>;
   signingIn: boolean;
   authError: string | null;
   inviteRoomHint?: string | null;
@@ -11,6 +12,7 @@ interface LandingViewProps {
 
 export function LandingView({
   onSignIn,
+  onRedirectSignIn,
   signingIn,
   authError,
   inviteRoomHint,
@@ -90,9 +92,19 @@ export function LandingView({
             </div>
 
             {authError && (
-              <p className="text-sm text-[#BE123C] mt-2" role="alert">
-                {authError}
-              </p>
+              <div className="mt-2 space-y-2.5" role="alert">
+                <p className="text-sm text-[#BE123C] leading-relaxed">{authError}</p>
+                {onRedirectSignIn && (
+                  <button
+                    type="button"
+                    onClick={onRedirectSignIn}
+                    disabled={signingIn}
+                    className="min-h-[42px] px-4 rounded-xl border border-[#E4E4E7] bg-white text-xs font-semibold text-[#16161A] hover:bg-[#F4F4F5] transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    Sign in via redirect instead
+                  </button>
+                )}
+              </div>
             )}
           </div>
 
