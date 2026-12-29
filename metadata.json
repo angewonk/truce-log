@@ -1,0 +1,6 @@
+{
+  "name": "TruceLog",
+  "description": "A playful shared couple's calendar to log daily annoyances, fights, dramatic threats, and peaceful truces with email invites, defense statements, and streaks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

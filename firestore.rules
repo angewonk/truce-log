@@ -1,0 +1,512 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Primitives ----------
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.size() <= 160
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateString(d) {
+      return d is string
+        && d.size() == 10
+        && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 160
+        && email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function isValidPhotoUrl(url) {
+      return url is string && url.size() <= 400;
+    }
+
+    function getRoomData(roomId) {
+      return get(/databases/$(database)/documents/rooms/$(roomId)).data;
+    }
+
+    function isRoomMember(roomId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && request.auth.uid in getRoomData(roomId).memberUids;
+    }
+
+    function isRoomOwner(roomId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && getRoomData(roomId).ownerId == request.auth.uid;
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+
+    function isValidUserProfile(data) {
+      return isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidEmail(data.email)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 60
+        && isValidPhotoUrl(data.photoURL)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data) {
+      return data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 60
+        && data.motto is string
+        && data.motto.size() <= 120
+        && isValidId(data.ownerId)
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 60
+        && data.memberUids is list
+        && data.memberUids.size() >= 1
+        && data.memberUids.size() <= 4
+        && data.memberUids[0] is string
+        && data.memberUids[0].size() <= 128
+        && data.joinInviteId is string
+        && data.joinInviteId.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomMember(data) {
+      return isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 60
+        && data.nickname is string
+        && data.nickname.size() <= 32
+        && data.role in ['owner', 'partner']
+        && isValidPhotoUrl(data.photoURL)
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIncident(data) {
+      return isValidId(data.roomId)
+        && isValidDateString(data.date)
+        && data.category in ['annoy', 'fight', 'kill', 'truce']
+        && data.severity is int
+        && data.severity >= 1
+        && data.severity <= 5
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 80
+        && data.notes is string
+        && data.notes.size() <= 600
+        && data.location is string
+        && data.location.size() <= 60
+        && isValidId(data.reportedByUid)
+        && data.reportedByName is string
+        && data.reportedByName.size() >= 1
+        && data.reportedByName.size() <= 60
+        && data.accused in ['partner', 'self', 'both']
+        && data.status in ['open', 'disputed', 'settled']
+        && data.defenseNote is string
+        && data.defenseNote.size() <= 500
+        && data.defenseByUid is string
+        && data.defenseByUid.size() <= 128
+        && data.defenseByName is string
+        && data.defenseByName.size() <= 60
+        && data.peaceOffering is string
+        && data.peaceOffering.size() <= 80
+        && data.settledByUid is string
+        && data.settledByUid.size() <= 128
+        && data.settledByName is string
+        && data.settledByName.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReaction(data) {
+      return isValidId(data.roomId)
+        && isValidId(data.incidentId)
+        && isValidId(data.uid)
+        && data.verdict in ['guilty', 'petty', 'worth_it', 'forgiven', 'drama']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvite(data) {
+      return isValidId(data.roomId)
+        && data.roomName is string
+        && data.roomName.size() >= 1
+        && data.roomName.size() <= 60
+        && isValidId(data.inviterUid)
+        && data.inviterName is string
+        && data.inviterName.size() >= 1
+        && data.inviterName.size() <= 60
+        && isValidEmail(data.inviteeEmail)
+        && data.inviteeUid is string
+        && data.inviteeUid.size() <= 128
+        && data.status in ['pending', 'accepted', 'declined', 'revoked']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------- /users/{userId} (Strict PII Isolation) ----------
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isVerifiedEmail()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'updatedAt'])
+        && incoming().email == request.auth.token.email.lower()
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedEmail()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'updatedAt'])
+        && incoming().uid == existing().uid
+        && incoming().email == request.auth.token.email.lower()
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // ---------- /rooms/{roomId} ----------
+
+    match /rooms/{roomId} {
+      allow get: if isSignedIn() && isValidId(roomId) && request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      allow create: if isVerifiedEmail()
+        && isValidId(roomId)
+        && isValidRoom(incoming())
+        && incoming().keys().hasAll(['name', 'motto', 'ownerId', 'ownerName', 'memberUids', 'joinInviteId', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['name', 'motto', 'ownerId', 'ownerName', 'memberUids', 'joinInviteId', 'createdAt', 'updatedAt'])
+        && incoming().ownerId == request.auth.uid
+        && incoming().memberUids.size() == 1
+        && incoming().memberUids[0] == request.auth.uid
+        && incoming().joinInviteId == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid));
+
+      allow update: if isVerifiedEmail()
+        && isValidId(roomId)
+        && isValidRoom(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Owner updates room metadata
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'motto', 'updatedAt'])
+          )
+          ||
+          // Action: Invited partner accepts a pending invite atomically
+          (
+            !(request.auth.uid in existing().memberUids)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'joinInviteId', 'updatedAt'])
+            && incoming().memberUids.size() == existing().memberUids.size() + 1
+            && incoming().memberUids.hasAll(existing().memberUids)
+            && request.auth.uid in incoming().memberUids
+            && isValidId(incoming().joinInviteId)
+            && exists(/databases/$(database)/documents/invites/$(incoming().joinInviteId))
+            && get(/databases/$(database)/documents/invites/$(incoming().joinInviteId)).data.roomId == roomId
+            && get(/databases/$(database)/documents/invites/$(incoming().joinInviteId)).data.inviteeEmail == request.auth.token.email.lower()
+            && get(/databases/$(database)/documents/invites/$(incoming().joinInviteId)).data.status == 'pending'
+            && getAfter(/databases/$(database)/documents/invites/$(incoming().joinInviteId)).data.status == 'accepted'
+            && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid))
+          )
+          ||
+          // Action: Owner removes another member
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+            && incoming().memberUids.size() == existing().memberUids.size() - 1
+            && existing().memberUids.hasAll(incoming().memberUids)
+            && existing().ownerId in incoming().memberUids
+          )
+          ||
+          // Action: Non-owner partner leaves the room
+          (
+            request.auth.uid in existing().memberUids
+            && existing().ownerId != request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+            && incoming().memberUids.size() == existing().memberUids.size() - 1
+            && existing().memberUids.hasAll(incoming().memberUids)
+            && !(request.auth.uid in incoming().memberUids)
+          )
+        );
+
+      allow delete: if isVerifiedEmail() && isValidId(roomId) && existing().ownerId == request.auth.uid;
+
+      // ---------- /rooms/{roomId}/members/{memberId} ----------
+
+      match /members/{memberId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(memberId) && isRoomMember(roomId);
+        allow list: if isSignedIn() && isRoomMember(roomId);
+
+        allow create: if isVerifiedEmail()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && isValidRoomMember(incoming())
+          && incoming().keys().hasAll(['uid', 'displayName', 'nickname', 'role', 'photoURL', 'joinedAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'displayName', 'nickname', 'role', 'photoURL', 'joinedAt', 'updatedAt'])
+          && memberId == request.auth.uid
+          && incoming().uid == request.auth.uid
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (
+              incoming().role == 'owner'
+              && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ownerId == request.auth.uid
+            )
+            ||
+            (
+              incoming().role == 'partner'
+              && request.auth.uid in getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids
+              && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.ownerId != request.auth.uid
+            )
+          );
+
+        allow update: if isVerifiedEmail()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && isValidRoomMember(incoming())
+          && isRoomMember(roomId)
+          && memberId == request.auth.uid
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'nickname', 'photoURL', 'updatedAt']);
+
+        allow delete: if isVerifiedEmail()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && (
+            (memberId == request.auth.uid && !isRoomOwner(roomId))
+            ||
+            (isRoomOwner(roomId) && memberId != request.auth.uid)
+          );
+      }
+
+      // ---------- /rooms/{roomId}/incidents/{incidentId} ----------
+
+      match /incidents/{incidentId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(incidentId) && isRoomMember(roomId);
+        allow list: if isSignedIn() && isRoomMember(roomId);
+
+        allow create: if isVerifiedEmail()
+          && isValidId(roomId)
+          && isValidId(incidentId)
+          && isValidIncident(incoming())
+          && incoming().keys().hasAll([
+            'roomId', 'date', 'category', 'severity', 'title', 'notes', 'location',
+            'reportedByUid', 'reportedByName', 'accused', 'status',
+            'defenseNote', 'defenseByUid', 'defenseByName',
+            'peaceOffering', 'settledByUid', 'settledByName',
+            'createdAt', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'roomId', 'date', 'category', 'severity', 'title', 'notes', 'location',
+            'reportedByUid', 'reportedByName', 'accused', 'status',
+            'defenseNote', 'defenseByUid', 'defenseByName',
+            'peaceOffering', 'settledByUid', 'settledByName',
+            'createdAt', 'updatedAt'
+          ])
+          && incoming().roomId == roomId
+          && incoming().reportedByUid == request.auth.uid
+          && incoming().defenseNote == ''
+          && incoming().defenseByUid == ''
+          && incoming().defenseByName == ''
+          && (
+            (incoming().category == 'truce' && incoming().status == 'settled' && incoming().settledByUid == request.auth.uid)
+            ||
+            (incoming().category != 'truce' && incoming().status == 'open' && incoming().settledByUid == '' && incoming().settledByName == '')
+          )
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isRoomMember(roomId);
+
+        allow update: if isVerifiedEmail()
+          && isValidId(roomId)
+          && isValidId(incidentId)
+          && isValidIncident(incoming())
+          && incoming().roomId == existing().roomId
+          && incoming().reportedByUid == existing().reportedByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().status != 'settled'
+          && isRoomMember(roomId)
+          && (
+            // Action: Reporter edits incident details before it is settled
+            (
+              existing().reportedByUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'category', 'severity', 'title', 'notes', 'location', 'accused', 'updatedAt'])
+            )
+            ||
+            // Action: Any room member files a defense statement / disputes
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['defenseNote', 'defenseByUid', 'defenseByName', 'status', 'updatedAt'])
+              && incoming().defenseByUid == request.auth.uid
+              && incoming().status in ['open', 'disputed']
+            )
+            ||
+            // Action: Any room member settles the case with an optional peace offering
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'peaceOffering', 'settledByUid', 'settledByName', 'updatedAt'])
+              && incoming().settledByUid == request.auth.uid
+              && incoming().status == 'settled'
+            )
+          );
+
+        allow delete: if isVerifiedEmail()
+          && isValidId(roomId)
+          && isValidId(incidentId)
+          && isRoomMember(roomId)
+          && (existing().reportedByUid == request.auth.uid || isRoomOwner(roomId));
+      }
+
+      // ---------- /rooms/{roomId}/reactions/{reactionId} ----------
+
+      match /reactions/{reactionId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(reactionId) && isRoomMember(roomId);
+        allow list: if isSignedIn() && isRoomMember(roomId);
+
+        allow create: if isVerifiedEmail()
+          && isValidId(roomId)
+          && isValidId(reactionId)
+          && isValidReaction(incoming())
+          && incoming().keys().hasAll(['roomId', 'incidentId', 'uid', 'verdict', 'updatedAt'])
+          && incoming().keys().hasOnly(['roomId', 'incidentId', 'uid', 'verdict', 'updatedAt'])
+          && incoming().roomId == roomId
+          && incoming().uid == request.auth.uid
+          && reactionId == (incoming().incidentId + '_' + request.auth.uid)
+          && incoming().updatedAt == request.time
+          && isRoomMember(roomId)
+          && exists(/databases/$(database)/documents/rooms/$(roomId)/incidents/$(incoming().incidentId));
+
+        allow update: if isVerifiedEmail()
+          && isValidId(roomId)
+          && isValidId(reactionId)
+          && isValidReaction(incoming())
+          && incoming().roomId == existing().roomId
+          && incoming().incidentId == existing().incidentId
+          && incoming().uid == existing().uid
+          && existing().uid == request.auth.uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['verdict', 'updatedAt'])
+          && isRoomMember(roomId);
+
+        allow delete: if isVerifiedEmail()
+          && isValidId(roomId)
+          && isValidId(reactionId)
+          && existing().uid == request.auth.uid
+          && isRoomMember(roomId);
+      }
+    }
+
+    // ---------- /invites/{inviteId} (PII-Isolated) ----------
+
+    match /invites/{inviteId} {
+      allow get: if isSignedIn()
+        && isValidId(inviteId)
+        && (
+          existing().inviterUid == request.auth.uid
+          || (isVerifiedEmail() && existing().inviteeEmail == request.auth.token.email.lower())
+        );
+
+      allow list: if isSignedIn()
+        && (
+          existing().inviterUid == request.auth.uid
+          || (isVerifiedEmail() && existing().inviteeEmail == request.auth.token.email.lower())
+        );
+
+      allow create: if isVerifiedEmail()
+        && isValidId(inviteId)
+        && isValidInvite(incoming())
+        && incoming().keys().hasAll(['roomId', 'roomName', 'inviterUid', 'inviterName', 'inviteeEmail', 'inviteeUid', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['roomId', 'roomName', 'inviterUid', 'inviterName', 'inviteeEmail', 'inviteeUid', 'status', 'createdAt', 'updatedAt'])
+        && incoming().inviterUid == request.auth.uid
+        && incoming().inviteeUid == ''
+        && incoming().status == 'pending'
+        && incoming().inviteeEmail != request.auth.token.email.lower()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isRoomOwner(incoming().roomId);
+
+      allow update: if isVerifiedEmail()
+        && isValidId(inviteId)
+        && isValidInvite(incoming())
+        && existing().status == 'pending'
+        && incoming().roomId == existing().roomId
+        && incoming().roomName == existing().roomName
+        && incoming().inviterUid == existing().inviterUid
+        && incoming().inviterName == existing().inviterName
+        && incoming().inviteeEmail == existing().inviteeEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Inviter revokes a pending invite
+          (
+            existing().inviterUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && incoming().status == 'revoked'
+          )
+          ||
+          // Action: Invitee declines a pending invite
+          (
+            existing().inviteeEmail == request.auth.token.email.lower()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'inviteeUid', 'updatedAt'])
+            && incoming().inviteeUid == request.auth.uid
+            && incoming().status == 'declined'
+          )
+          ||
+          // Action: Invitee accepts a pending invite atomically with room join
+          (
+            existing().inviteeEmail == request.auth.token.email.lower()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'inviteeUid', 'updatedAt'])
+            && incoming().inviteeUid == request.auth.uid
+            && incoming().status == 'accepted'
+            && request.auth.uid in getAfter(/databases/$(database)/documents/rooms/$(existing().roomId)).data.memberUids
+          )
+        );
+
+      allow delete: if isVerifiedEmail()
+        && isValidId(inviteId)
+        && existing().inviterUid == request.auth.uid;
+    }
+  }
+}
